@@ -130,6 +130,31 @@
         color: #475569;
         min-height: 1.2em;
       }
+      .zoom-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        background: #fff;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        cursor: zoom-out;
+      }
+      .zoom-overlay[hidden] {
+        display: none;
+      }
+      .zoom-overlay img {
+        width: min(92vw, calc(100vh - 72px));
+        height: auto;
+        image-rendering: pixelated;
+      }
+      .zoom-overlay p {
+        margin: 0;
+        color: #475569;
+        font-size: 0.9rem;
+      }
       footer {
         font-size: 0.85rem;
         color: #6b7280;
@@ -171,6 +196,7 @@
           输入文本
           <textarea id="qr-input" placeholder="在此粘贴或输入需要编码的文本，支持换行和 UTF-8 字符。"></textarea>
         </label>
+        <p class="status" id="input-meta" aria-live="polite"></p>
         <div class="controls">
           <div class="controls-row">
             <label>
@@ -197,6 +223,7 @@
             <button id="prev" class="secondary" disabled>上一张</button>
             <button id="next" class="secondary" disabled>下一张</button>
             <button id="download" class="secondary" disabled>下载 PNG</button>
+            <button id="zoom" class="secondary" disabled>放大显示</button>
           </div>
           <p class="status" id="status" aria-live="polite"></p>
           <p class="status" id="page-meta" aria-live="polite"></p>
@@ -207,6 +234,10 @@
           <p>二维码将在这里展示。</p>
         </div>
       </section>
+    </div>
+    <div id="zoom-overlay" class="zoom-overlay" hidden>
+      <img id="zoom-img" alt="放大的二维码" />
+      <p id="zoom-meta"></p>
     </div>
     <footer>
       采用开源 <code>qrcode-generator</code> 库，本地运行，无需网络即可生成二维码。
@@ -226,6 +257,11 @@
       const statusEl = document.getElementById('status');
       const pageMetaEl = document.getElementById('page-meta');
       const outputEl = document.getElementById('qr-output');
+      const inputMetaEl = document.getElementById('input-meta');
+      const zoomBtn = document.getElementById('zoom');
+      const zoomEl = document.getElementById('zoom-overlay');
+      const zoomImg = document.getElementById('zoom-img');
+      const zoomMetaEl = document.getElementById('zoom-meta');
 
       let lastCanvas = null;
       const textEncoder = new TextEncoder();
@@ -276,66 +312,51 @@
         return canvas;
       }
 
-      function createQrPages(text, errorLevel) {
-        try {
-          const qr = autoCreateQRCode(text, errorLevel);
-          const moduleCount = qr.getModuleCount();
-          const version = Math.round((moduleCount - 17) / 4);
-          return [
-            {
-              qr,
-              moduleCount,
-              version
-            }
-          ];
-        } catch (error) {
-          return splitLongText(text, errorLevel);
-        }
+      // 版本 40 字节模式的最大容量（ISO/IEC 18004）。
+      const MAX_BYTES = { L: 2953, M: 2331, Q: 1663, H: 1273 };
+
+      function byteLength(text) {
+        return textEncoder.encode(text).length;
       }
 
-      function splitLongText(text, errorLevel) {
-        const codePoints = Array.from(text);
-        const result = [];
-        let start = 0;
+      function toPage(text, errorLevel) {
+        const qr = autoCreateQRCode(text, errorLevel);
+        const moduleCount = qr.getModuleCount();
+        return { qr, moduleCount, version: (moduleCount - 17) / 4 };
+      }
 
-        while (start < codePoints.length) {
-          let low = start + 1;
-          let high = codePoints.length;
-          let best = null;
-
-          while (low <= high) {
-            const mid = Math.floor((low + high) / 2);
-            const slice = codePoints.slice(start, mid).join('');
-
-            try {
-              const qr = autoCreateQRCode(slice, errorLevel);
-              const moduleCount = qr.getModuleCount();
-              const version = Math.round((moduleCount - 17) / 4);
-              best = {
-                qr,
-                end: mid,
-                moduleCount,
-                version
-              };
-              low = mid + 1;
-            } catch (err) {
-              high = mid - 1;
-            }
-          }
-
-          if (!best) {
-            throw new Error('即使拆分后仍无法生成二维码，请尝试降低纠错级别或缩短文本。');
-          }
-
-          result.push({
-            qr: best.qr,
-            moduleCount: best.moduleCount,
-            version: best.version
-          });
-          start = best.end;
+      // 按 UTF-8 字节数直接切分，各张尽量均衡，避免反复试生成造成卡顿。
+      function splitText(text, errorLevel) {
+        const cap = MAX_BYTES[errorLevel];
+        const total = byteLength(text);
+        if (total <= cap) {
+          return [text];
         }
+        let pagesLeft = Math.ceil(total / cap);
+        let remaining = total;
+        let target = Math.min(cap, Math.ceil(remaining / pagesLeft));
+        const chunks = [];
+        let current = '';
+        let currentBytes = 0;
+        for (const ch of text) {
+          const size = byteLength(ch);
+          if (currentBytes + size > target && current) {
+            chunks.push(current);
+            remaining -= currentBytes;
+            pagesLeft = Math.max(1, pagesLeft - 1);
+            target = Math.min(cap, Math.ceil(remaining / pagesLeft));
+            current = '';
+            currentBytes = 0;
+          }
+          current += ch;
+          currentBytes += size;
+        }
+        chunks.push(current);
+        return chunks;
+      }
 
-        return result;
+      function createQrPages(text, errorLevel) {
+        return splitText(text, errorLevel).map((chunk) => toPage(chunk, errorLevel));
       }
 
       function showPage(index) {
@@ -363,6 +384,40 @@
         prevBtn.disabled = index === 0;
         nextBtn.disabled = index === total - 1;
         downloadBtn.disabled = false;
+        zoomBtn.disabled = false;
+        if (!zoomEl.hidden) {
+          openZoom();
+        }
+      }
+
+      function readInt(el, fallback, min, max) {
+        const value = Math.floor(Number(el.value));
+        if (el.value.trim() === '' || !Number.isFinite(value)) {
+          return fallback;
+        }
+        return Math.min(max, Math.max(min, value));
+      }
+
+      function updateInputMeta() {
+        const text = inputEl.value;
+        if (!text) {
+          inputMetaEl.textContent = '';
+          return;
+        }
+        const bytes = byteLength(text);
+        const count = Math.ceil(bytes / MAX_BYTES[levelEl.value]);
+        inputMetaEl.textContent = `${Array.from(text).length} 字符 · ${bytes} 字节（UTF-8）· 预计 ${count} 张二维码`;
+      }
+
+      function openZoom() {
+        if (!lastCanvas) return;
+        zoomImg.src = lastCanvas.toDataURL('image/png');
+        zoomMetaEl.textContent = pages.length > 1 ? `第 ${currentPageIndex + 1}/${pages.length} 张 · ← → 翻页 · Esc 关闭` : '点击或按 Esc 关闭';
+        zoomEl.hidden = false;
+      }
+
+      function closeZoom() {
+        zoomEl.hidden = true;
       }
 
       function updateStatus(message, isError = false) {
@@ -375,6 +430,8 @@
         if (!text) {
           outputEl.innerHTML = '<p>请输入需要编码的文本。</p>';
           downloadBtn.disabled = true;
+          zoomBtn.disabled = true;
+          closeZoom();
           prevBtn.disabled = true;
           nextBtn.disabled = true;
           lastCanvas = null;
@@ -385,8 +442,8 @@
         }
 
         const errorLevel = levelEl.value;
-        const pixelSize = Math.max(1, Number(pixelSizeEl.value) || 10);
-        const margin = Math.max(0, Math.floor(Number(marginEl.value) || 4));
+        const pixelSize = readInt(pixelSizeEl, 10, 1, 40);
+        const margin = readInt(marginEl, 4, 0, 20);
 
         try {
           const generatedPages = createQrPages(text, errorLevel).map((page) => {
@@ -415,6 +472,8 @@
           outputEl.innerHTML = '';
           lastCanvas = null;
           downloadBtn.disabled = true;
+          zoomBtn.disabled = true;
+          closeZoom();
           prevBtn.disabled = true;
           nextBtn.disabled = true;
           pages = [];
@@ -426,9 +485,12 @@
 
       function clearAll() {
         inputEl.value = '';
+        inputMetaEl.textContent = '';
         outputEl.innerHTML = '<p>二维码将在这里展示。</p>';
         lastCanvas = null;
         downloadBtn.disabled = true;
+        zoomBtn.disabled = true;
+        closeZoom();
         prevBtn.disabled = true;
         nextBtn.disabled = true;
         pages = [];
@@ -462,6 +524,20 @@
         }
       });
       downloadBtn.addEventListener('click', downloadPng);
+      zoomBtn.addEventListener('click', openZoom);
+      zoomEl.addEventListener('click', closeZoom);
+      inputEl.addEventListener('input', updateInputMeta);
+      levelEl.addEventListener('change', updateInputMeta);
+      document.addEventListener('keydown', (event) => {
+        if (zoomEl.hidden) return;
+        if (event.key === 'Escape') {
+          closeZoom();
+        } else if (event.key === 'ArrowLeft') {
+          showPage(currentPageIndex - 1);
+        } else if (event.key === 'ArrowRight') {
+          showPage(currentPageIndex + 1);
+        }
+      });
       inputEl.addEventListener('keydown', (event) => {
         if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
           event.preventDefault();
