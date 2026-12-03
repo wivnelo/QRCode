@@ -155,6 +155,57 @@
         color: #475569;
         font-size: 0.9rem;
       }
+      .card[hidden],
+      video[hidden] {
+        display: none;
+      }
+      .mode-tabs {
+        display: flex;
+        gap: 8px;
+        padding: 4px;
+        border-radius: 12px;
+        background: #e2e8f0;
+      }
+      .mode-tabs button {
+        background: transparent;
+        color: #111827;
+      }
+      .mode-tabs button[aria-selected="true"] {
+        background: #fff;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+      }
+      #camera-view {
+        width: min(480px, 100%);
+        align-self: center;
+        border-radius: 12px;
+        background: #000;
+      }
+      .chunk-slots {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .chunk-slots span {
+        min-width: 2.2em;
+        padding: 4px 6px;
+        border-radius: 6px;
+        text-align: center;
+        font-size: 0.85rem;
+        background: #e2e8f0;
+        color: #64748b;
+      }
+      .chunk-slots span.received {
+        background: #2563eb;
+        color: #fff;
+      }
+      .scan-log {
+        margin: 0;
+        padding-left: 1.2em;
+        font-size: 0.85rem;
+        color: #64748b;
+        max-height: 10em;
+        overflow-y: auto;
+      }
       footer {
         font-size: 0.85rem;
         color: #6b7280;
@@ -182,6 +233,17 @@
           background: #1e293b;
           color: #e2e8f0;
         }
+        .mode-tabs,
+        .chunk-slots span {
+          background: #1e293b;
+          color: #94a3b8;
+        }
+        .mode-tabs button {
+          color: #e2e8f0;
+        }
+        .mode-tabs button[aria-selected="true"] {
+          background: #334155;
+        }
         .status {
           color: #cbd5f5;
         }
@@ -190,7 +252,11 @@
   </head>
   <body>
     <h1>离线二维码生成器</h1>
-    <div class="card">
+    <div class="mode-tabs" role="tablist">
+      <button id="tab-generate" role="tab" aria-selected="true" aria-controls="generate-panel">生成二维码</button>
+      <button id="tab-scan" role="tab" aria-selected="false" aria-controls="scan-panel">扫描拼接</button>
+    </div>
+    <div class="card" id="generate-panel" role="tabpanel">
       <section>
         <label for="qr-input">
           输入文本
@@ -235,15 +301,41 @@
         </div>
       </section>
     </div>
+    <div class="card" id="scan-panel" role="tabpanel" hidden>
+      <section>
+        <div class="actions">
+          <button id="camera-toggle" class="primary">开启摄像头</button>
+          <button id="import-images" class="secondary">导入图片</button>
+          <button id="scan-reset" class="secondary">重新开始</button>
+          <input id="image-input" type="file" accept="image/*" multiple hidden />
+        </div>
+        <video id="camera-view" playsinline muted hidden></video>
+        <p class="status" id="scan-status" aria-live="polite">用摄像头连续扫描，或导入二维码图片（可多选、可分多次导入）；分片可按任意顺序扫描。</p>
+        <p class="status" id="scan-progress"></p>
+        <div class="chunk-slots" id="chunk-slots"></div>
+      </section>
+      <section>
+        <label for="scan-result">
+          <span id="scan-result-label">识别结果</span>
+          <textarea id="scan-result" readonly placeholder="集齐全部分片后，完整原文会显示在这里；普通二维码的内容也会显示在这里。"></textarea>
+        </label>
+        <div class="actions">
+          <button id="copy-result" class="secondary" disabled>一键复制</button>
+        </div>
+        <ul class="scan-log" id="scan-log"></ul>
+      </section>
+    </div>
     <div id="zoom-overlay" class="zoom-overlay" hidden>
       <img id="zoom-img" alt="放大的二维码" />
       <p id="zoom-meta"></p>
     </div>
     <footer>
-      采用开源 <code>qrcode-generator</code> 库，本地运行，无需网络即可生成二维码。
+      采用开源 <code>qrcode-generator</code>（MIT）生成、<code>jsQR</code>（Apache-2.0）识别，本地运行，无需网络。
     </footer>
 
     <script src="./qrcode-generator.js"></script>
+    <script src="./vendor/jsqr/jsQR.js"></script>
+    <script src="./qr-chunks.js"></script>
     <script>
       const inputEl = document.getElementById('qr-input');
       const levelEl = document.getElementById('error-level');
@@ -315,48 +407,14 @@
       // 版本 40 字节模式的最大容量（ISO/IEC 18004）。
       const MAX_BYTES = { L: 2953, M: 2331, Q: 1663, H: 1273 };
 
-      function byteLength(text) {
-        return textEncoder.encode(text).length;
-      }
-
       function toPage(text, errorLevel) {
         const qr = autoCreateQRCode(text, errorLevel);
         const moduleCount = qr.getModuleCount();
         return { qr, moduleCount, version: (moduleCount - 17) / 4 };
       }
 
-      // 按 UTF-8 字节数直接切分，各张尽量均衡，避免反复试生成造成卡顿。
-      function splitText(text, errorLevel) {
-        const cap = MAX_BYTES[errorLevel];
-        const total = byteLength(text);
-        if (total <= cap) {
-          return [text];
-        }
-        let pagesLeft = Math.ceil(total / cap);
-        let remaining = total;
-        let target = Math.min(cap, Math.ceil(remaining / pagesLeft));
-        const chunks = [];
-        let current = '';
-        let currentBytes = 0;
-        for (const ch of text) {
-          const size = byteLength(ch);
-          if (currentBytes + size > target && current) {
-            chunks.push(current);
-            remaining -= currentBytes;
-            pagesLeft = Math.max(1, pagesLeft - 1);
-            target = Math.min(cap, Math.ceil(remaining / pagesLeft));
-            current = '';
-            currentBytes = 0;
-          }
-          current += ch;
-          currentBytes += size;
-        }
-        chunks.push(current);
-        return chunks;
-      }
-
       function createQrPages(text, errorLevel) {
-        return splitText(text, errorLevel).map((chunk) => toPage(chunk, errorLevel));
+        return QrChunks.buildPayloads(text, MAX_BYTES[errorLevel]).map((payload) => toPage(payload, errorLevel));
       }
 
       function showPage(index) {
@@ -404,8 +462,8 @@
           inputMetaEl.textContent = '';
           return;
         }
-        const bytes = byteLength(text);
-        const count = Math.ceil(bytes / MAX_BYTES[levelEl.value]);
+        const bytes = QrChunks.byteLength(text);
+        const count = QrChunks.estimatePageCount(bytes, MAX_BYTES[levelEl.value]);
         inputMetaEl.textContent = `${Array.from(text).length} 字符 · ${bytes} 字节（UTF-8）· 预计 ${count} 张二维码`;
       }
 
@@ -464,7 +522,7 @@
             const page = pages[0];
             updateStatus(`生成成功：版本 ${page.version}，模块 ${page.moduleCount}×${page.moduleCount}，纠错级别 ${errorLevel}，图像 ${page.canvas.width}px × ${page.canvas.height}px。`);
           } else {
-            updateStatus(`文本较长，已拆分为 ${pages.length} 张二维码，请使用 "上一张/下一张" 按顺序扫描并拼接完整文本。如需减少张数，可尝试降低纠错级别。`);
+            updateStatus(`文本较长，已拆分为 ${pages.length} 张二维码，每张带有分片序号，可在「扫描拼接」模式中按任意顺序扫描并自动拼接。如需减少张数，可尝试降低纠错级别。`);
           }
 
           showPage(0);
@@ -544,6 +602,242 @@
           generate();
         }
       });
+
+      // ---------- 扫描拼接 ----------
+      const tabGenerate = document.getElementById('tab-generate');
+      const tabScan = document.getElementById('tab-scan');
+      const generatePanel = document.getElementById('generate-panel');
+      const scanPanel = document.getElementById('scan-panel');
+      const cameraToggleBtn = document.getElementById('camera-toggle');
+      const importImagesBtn = document.getElementById('import-images');
+      const scanResetBtn = document.getElementById('scan-reset');
+      const imageInput = document.getElementById('image-input');
+      const cameraView = document.getElementById('camera-view');
+      const scanStatusEl = document.getElementById('scan-status');
+      const scanProgressEl = document.getElementById('scan-progress');
+      const chunkSlotsEl = document.getElementById('chunk-slots');
+      const scanResultLabel = document.getElementById('scan-result-label');
+      const scanResultEl = document.getElementById('scan-result');
+      const copyResultBtn = document.getElementById('copy-result');
+      const scanLogEl = document.getElementById('scan-log');
+
+      const STATUS_COLORS = { info: '', success: '#16a34a', warn: '#d97706', error: '#dc2626' };
+      const MAX_DECODE_SIDE = 2048;
+      const CAMERA_SCAN_INTERVAL_MS = 150;
+      const MAX_LOG_ENTRIES = 30;
+
+      const collector = new QrChunks.ChunkCollector();
+      const decodeCanvas = document.createElement('canvas');
+      const decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true });
+      let cameraStream = null;
+      let lastCameraText = null;
+      let lastCameraScanAt = 0;
+
+      function switchMode(scanMode) {
+        tabGenerate.setAttribute('aria-selected', String(!scanMode));
+        tabScan.setAttribute('aria-selected', String(scanMode));
+        generatePanel.hidden = scanMode;
+        scanPanel.hidden = !scanMode;
+        if (scanMode) {
+          closeZoom();
+        } else {
+          stopCamera();
+        }
+      }
+
+      function setScanStatus(message, tone = 'info') {
+        scanStatusEl.textContent = message;
+        scanStatusEl.style.color = STATUS_COLORS[tone];
+      }
+
+      function addLog(message) {
+        const item = document.createElement('li');
+        item.textContent = message;
+        scanLogEl.prepend(item);
+        while (scanLogEl.children.length > MAX_LOG_ENTRIES) {
+          scanLogEl.lastElementChild.remove();
+        }
+      }
+
+      function showResult(label, text) {
+        scanResultLabel.textContent = label;
+        scanResultEl.value = text;
+        copyResultBtn.disabled = !text;
+      }
+
+      function renderProgress() {
+        chunkSlotsEl.innerHTML = '';
+        if (!collector.batchId) {
+          scanProgressEl.textContent = '尚未收到分片。';
+          return;
+        }
+        const missing = collector.missingIndexes();
+        const head = `批次 ${collector.batchId} · 已收 ${collector.receivedCount}/${collector.total}`;
+        scanProgressEl.textContent = missing.length
+          ? `${head} · 缺少第 ${missing.join('、')} 张`
+          : `${head} · 已集齐`;
+        for (let i = 1; i <= collector.total; i++) {
+          const slot = document.createElement('span');
+          slot.textContent = i;
+          slot.className = missing.includes(i) ? '' : 'received';
+          chunkSlotsEl.appendChild(slot);
+        }
+      }
+
+      function describeScan(result) {
+        const { chunk } = result;
+        switch (result.type) {
+          case 'plain':
+            showResult('普通二维码内容（无分片头）', result.text);
+            return result.maybeLegacyChunk
+              ? ['识别到无分片头的二维码，内容已显示。若它是旧版生成器拆出的分片，无法自动拼接：请用新版重新生成，或手动按顺序复制拼接。', 'warn']
+              : ['识别到普通二维码（无分片头），内容已显示。', 'success'];
+          case 'mismatch':
+            return [`已拒绝：该分片属于批次 ${chunk.batchId}（共 ${chunk.total} 张），与当前批次 ${collector.batchId}（共 ${collector.total} 张）不一致。如需改扫新批次，请先点「重新开始」。`, 'error'];
+          case 'duplicate':
+            return [`第 ${chunk.index}/${chunk.total} 张已收录，已忽略重复扫描。`, 'info'];
+          case 'added':
+            return [`已收录第 ${chunk.index}/${chunk.total} 张。`, 'success'];
+          case 'complete':
+            showResult(`完整原文（${chunk.total} 张分片已拼接）`, result.text);
+            stopCamera();
+            return [`已集齐 ${chunk.total} 张并自动拼接，共 ${Array.from(result.text).length} 字符。`, 'success'];
+          case 'corrupted':
+            return [`已集齐 ${chunk.total} 张，但拼接结果校验失败，可能混入了内容不同的分片。请点「重新开始」后重新扫描。`, 'error'];
+        }
+      }
+
+      function handleDecoded(text, source) {
+        const [message, tone] = describeScan(collector.add(text));
+        setScanStatus(message, tone);
+        addLog(`${source}：${message}`);
+        renderProgress();
+      }
+
+      // 返回解码出的文本；未识别到二维码时返回 null。
+      function decodeQr(source, width, height, inversionAttempts) {
+        const scale = Math.min(1, MAX_DECODE_SIDE / Math.max(width, height));
+        const w = Math.round(width * scale);
+        const h = Math.round(height * scale);
+        decodeCanvas.width = w;
+        decodeCanvas.height = h;
+        decodeCtx.drawImage(source, 0, 0, w, h);
+        const code = jsQR(decodeCtx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts });
+        return code ? code.data : null;
+      }
+
+      async function importImages(files) {
+        for (const file of files) {
+          let text = null;
+          try {
+            const bitmap = await createImageBitmap(file);
+            text = decodeQr(bitmap, bitmap.width, bitmap.height, 'attemptBoth');
+            bitmap.close();
+          } catch (error) {
+            const message = `${file.name}：无法读取该图片。`;
+            setScanStatus(message, 'error');
+            addLog(message);
+            continue;
+          }
+          if (text === null) {
+            const message = `${file.name}：未识别到二维码。`;
+            setScanStatus(message, 'warn');
+            addLog(message);
+          } else {
+            handleDecoded(text, file.name);
+          }
+        }
+      }
+
+      function scanCameraFrame(now) {
+        if (!cameraStream) return;
+        if (now - lastCameraScanAt >= CAMERA_SCAN_INTERVAL_MS && cameraView.videoWidth) {
+          lastCameraScanAt = now;
+          const text = decodeQr(cameraView, cameraView.videoWidth, cameraView.videoHeight, 'dontInvert');
+          // 同一画面连续识别到同一内容只处理一次；画面中没有二维码后再次出现则重新处理。
+          if (text !== null && text !== lastCameraText) {
+            handleDecoded(text, '摄像头');
+          }
+          lastCameraText = text;
+        }
+        requestAnimationFrame(scanCameraFrame);
+      }
+
+      function cameraErrorMessage(error) {
+        if (error.name === 'NotAllowedError') return '摄像头权限被拒绝，请在浏览器设置中允许，或改用「导入图片」。';
+        if (error.name === 'NotFoundError') return '未找到可用的摄像头，请改用「导入图片」。';
+        return `无法开启摄像头（${error.name || error.message}），请改用「导入图片」。`;
+      }
+
+      async function startCamera() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setScanStatus('当前浏览器或打开方式不支持摄像头，请改用「导入图片」。', 'error');
+          return;
+        }
+        cameraToggleBtn.disabled = true;
+        try {
+          cameraStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'environment' },
+            audio: false
+          });
+          cameraView.srcObject = cameraStream;
+          cameraView.hidden = false;
+          await cameraView.play();
+          cameraToggleBtn.textContent = '停止摄像头';
+          setScanStatus('摄像头已开启，请将二维码对准画面。');
+          lastCameraText = null;
+          requestAnimationFrame(scanCameraFrame);
+        } catch (error) {
+          stopCamera();
+          setScanStatus(cameraErrorMessage(error), 'error');
+        } finally {
+          cameraToggleBtn.disabled = false;
+        }
+      }
+
+      function stopCamera() {
+        if (cameraStream) {
+          cameraStream.getTracks().forEach((track) => track.stop());
+          cameraStream = null;
+        }
+        cameraView.srcObject = null;
+        cameraView.hidden = true;
+        cameraToggleBtn.textContent = '开启摄像头';
+      }
+
+      function resetScan() {
+        collector.reset();
+        showResult('识别结果', '');
+        scanLogEl.innerHTML = '';
+        renderProgress();
+        setScanStatus('已清空收集进度，可以开始扫描新的一批二维码。');
+      }
+
+      async function copyResult() {
+        try {
+          await navigator.clipboard.writeText(scanResultEl.value);
+        } catch (error) {
+          scanResultEl.select();
+          if (!document.execCommand('copy')) {
+            setScanStatus('复制失败，请手动选中结果后复制。', 'error');
+            return;
+          }
+        }
+        setScanStatus('已复制到剪贴板。', 'success');
+      }
+
+      tabGenerate.addEventListener('click', () => switchMode(false));
+      tabScan.addEventListener('click', () => switchMode(true));
+      cameraToggleBtn.addEventListener('click', () => (cameraStream ? stopCamera() : startCamera()));
+      importImagesBtn.addEventListener('click', () => imageInput.click());
+      imageInput.addEventListener('change', async () => {
+        const files = Array.from(imageInput.files);
+        imageInput.value = '';
+        await importImages(files);
+      });
+      scanResetBtn.addEventListener('click', resetScan);
+      copyResultBtn.addEventListener('click', copyResult);
+      renderProgress();
     </script>
   </body>
 </html>
