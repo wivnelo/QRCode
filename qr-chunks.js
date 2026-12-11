@@ -17,14 +17,19 @@
     return textEncoder.encode(text).length;
   }
 
-  // 批次标识取原文 UTF-8 字节的 FNV-1a 32 位哈希：同一原文稳定不变，集齐后还可用来校验拼接结果。
-  function batchIdOf(text) {
+  // FNV-1a 32 位哈希，输出 8 位小写十六进制。
+  function fnv1aHex(bytes) {
     let hash = 0x811c9dc5;
-    for (const byte of textEncoder.encode(text)) {
+    for (const byte of bytes) {
       hash ^= byte;
       hash = Math.imul(hash, 0x01000193);
     }
     return (hash >>> 0).toString(16).padStart(8, '0');
+  }
+
+  // 批次标识取原文 UTF-8 字节的哈希：同一原文稳定不变，集齐后还可用来校验拼接结果。
+  function batchIdOf(text) {
+    return fnv1aHex(textEncoder.encode(text));
   }
 
   function makeHeader(batchId, index, total) {
@@ -149,5 +154,5 @@
     }
   }
 
-  return { byteLength, batchIdOf, buildPayloads, estimatePageCount, parsePayload, ChunkCollector };
+  return { byteLength, fnv1aHex, batchIdOf, buildPayloads, estimatePageCount, parsePayload, ChunkCollector };
 });

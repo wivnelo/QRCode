@@ -1,13 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const qrcode = require('../qrcode-generator.js');
-const jsQR = require('../vendor/jsqr/jsQR.js');
+const { renderToRgba, decodeRgba } = require('./render-qr.js');
 const { byteLength, batchIdOf, buildPayloads, estimatePageCount, parsePayload, ChunkCollector } = require('../qr-chunks.js');
 
 const MAX_BYTES = { L: 2953, M: 2331, Q: 1663, H: 1273 };
 const LONG_TEXT = Array.from({ length: 400 }, (_, i) => `第${i}行：混合 ASCII、中文与表情 😀🚀。\n`).join('');
-
-qrcode.stringToBytes = (str) => Array.from(new TextEncoder().encode(str));
 
 function chunkPayload(batchId, index, total, body) {
   return `QRP1:${batchId}:${index}/${total}|${body}`;
@@ -111,44 +108,14 @@ test('集齐但内容与批次哈希不符时报告校验失败', () => {
 });
 
 // 端到端：用仓库内 qrcode-generator 生成，再用 jsQR 解码，乱序交给收集器。
-function renderToRgba(text, level, scale = 3, margin = 4) {
-  let qr;
-  for (let type = 1; type <= 40; type++) {
-    try {
-      qr = qrcode(type, level);
-      qr.addData(text);
-      qr.make();
-      break;
-    } catch (error) {
-      qr = null;
-    }
-  }
-  const modules = qr.getModuleCount();
-  const size = (modules + margin * 2) * scale;
-  const pixels = new Uint8ClampedArray(size * size * 4).fill(255);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const row = Math.floor(y / scale) - margin;
-      const col = Math.floor(x / scale) - margin;
-      if (row >= 0 && col >= 0 && row < modules && col < modules && qr.isDark(row, col)) {
-        const offset = (y * size + x) * 4;
-        pixels[offset] = pixels[offset + 1] = pixels[offset + 2] = 0;
-      }
-    }
-  }
-  return { pixels, size };
-}
-
 test('端到端：生成的分片二维码经 jsQR 解码后可乱序拼回原文', () => {
   const payloads = buildPayloads(LONG_TEXT, MAX_BYTES.M);
   const collector = new ChunkCollector();
   let result;
   for (const payload of [...payloads].reverse()) {
-    const { pixels, size } = renderToRgba(payload, 'M');
-    const decoded = jsQR(pixels, size, size, { inversionAttempts: 'dontInvert' });
-    assert.ok(decoded, '应能识别二维码');
-    assert.equal(decoded.data, payload);
-    result = collector.add(decoded.data);
+    const decoded = decodeRgba(renderToRgba(payload, 'M'));
+    assert.equal(decoded, payload);
+    result = collector.add(decoded);
   }
   assert.equal(result.type, 'complete');
   assert.equal(result.text, LONG_TEXT);

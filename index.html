@@ -174,7 +174,7 @@
         background: #fff;
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
       }
-      #camera-view {
+      #capture-view {
         width: min(480px, 100%);
         align-self: center;
         border-radius: 12px;
@@ -285,11 +285,20 @@
           </div>
           <div class="actions">
             <button id="generate" class="primary">生成二维码</button>
+            <button id="pick-files" class="secondary">选择文件</button>
+            <input id="file-input" type="file" multiple hidden />
             <button id="clear" class="secondary">清空</button>
             <button id="prev" class="secondary" disabled>上一张</button>
             <button id="next" class="secondary" disabled>下一张</button>
             <button id="download" class="secondary" disabled>下载 PNG</button>
             <button id="zoom" class="secondary" disabled>放大显示</button>
+            <button id="autoplay" class="secondary" disabled>自动播放</button>
+            <select id="play-speed" aria-label="播放速度">
+              <option value="1000">慢 · 1 张/秒</option>
+              <option value="500" selected>中 · 2 张/秒</option>
+              <option value="250">快 · 4 张/秒</option>
+              <option value="125">极快 · 8 张/秒</option>
+            </select>
           </div>
           <p class="status" id="status" aria-live="polite"></p>
           <p class="status" id="page-meta" aria-live="polite"></p>
@@ -304,13 +313,14 @@
     <div class="card" id="scan-panel" role="tabpanel" hidden>
       <section>
         <div class="actions">
-          <button id="camera-toggle" class="primary">开启摄像头</button>
+          <button id="screen-toggle" class="primary">截屏识别</button>
+          <button id="camera-toggle" class="secondary">开启摄像头</button>
           <button id="import-images" class="secondary">导入图片</button>
           <button id="scan-reset" class="secondary">重新开始</button>
           <input id="image-input" type="file" accept="image/*" multiple hidden />
         </div>
-        <video id="camera-view" playsinline muted hidden></video>
-        <p class="status" id="scan-status" aria-live="polite">用摄像头连续扫描，或导入二维码图片（可多选、可分多次导入）；分片可按任意顺序扫描。</p>
+        <video id="capture-view" playsinline muted hidden></video>
+        <p class="status" id="scan-status" aria-live="polite">发送端点「自动播放」后，这里点「截屏识别」选中显示二维码的屏幕或窗口，即可连续识别；也可用摄像头或导入二维码图片。分片可按任意顺序识别。</p>
         <p class="status" id="scan-progress"></p>
         <div class="chunk-slots" id="chunk-slots"></div>
       </section>
@@ -321,6 +331,7 @@
         </label>
         <div class="actions">
           <button id="copy-result" class="secondary" disabled>一键复制</button>
+          <button id="save-files" class="secondary" disabled>保存文件</button>
         </div>
         <ul class="scan-log" id="scan-log"></ul>
       </section>
@@ -336,6 +347,7 @@
     <script src="./qrcode-generator.js"></script>
     <script src="./vendor/jsqr/jsQR.js"></script>
     <script src="./qr-chunks.js"></script>
+    <script src="./qr-file.js"></script>
     <script>
       const inputEl = document.getElementById('qr-input');
       const levelEl = document.getElementById('error-level');
@@ -354,12 +366,17 @@
       const zoomEl = document.getElementById('zoom-overlay');
       const zoomImg = document.getElementById('zoom-img');
       const zoomMetaEl = document.getElementById('zoom-meta');
+      const pickFilesBtn = document.getElementById('pick-files');
+      const fileInput = document.getElementById('file-input');
+      const autoplayBtn = document.getElementById('autoplay');
+      const playSpeedEl = document.getElementById('play-speed');
 
       let lastCanvas = null;
       const textEncoder = new TextEncoder();
       let pages = [];
       let currentPageIndex = 0;
       let currentErrorLevel = 'M';
+      let autoplayTimer = null;
 
       if (typeof qrcode !== 'undefined') {
         qrcode.stringToBytes = function(str) {
@@ -413,15 +430,7 @@
         return { qr, moduleCount, version: (moduleCount - 17) / 4 };
       }
 
-      function createQrPages(text, errorLevel) {
-        return QrChunks.buildPayloads(text, MAX_BYTES[errorLevel]).map((payload) => toPage(payload, errorLevel));
-      }
-
       function showPage(index) {
-        if (!pages.length) {
-          return;
-        }
-
         if (index < 0 || index >= pages.length) {
           return;
         }
@@ -469,8 +478,10 @@
 
       function openZoom() {
         if (!lastCanvas) return;
-        zoomImg.src = lastCanvas.toDataURL('image/png');
-        zoomMetaEl.textContent = pages.length > 1 ? `第 ${currentPageIndex + 1}/${pages.length} 张 · ← → 翻页 · Esc 关闭` : '点击或按 Esc 关闭';
+        const page = pages[currentPageIndex];
+        page.dataUrl = page.dataUrl || page.canvas.toDataURL('image/png');
+        zoomImg.src = page.dataUrl;
+        zoomMetaEl.textContent = pages.length > 1 ? `第 ${currentPageIndex + 1}/${pages.length} 张 · ← → 翻页 · 空格 播放/暂停 · Esc 关闭` : '点击或按 Esc 关闭';
         zoomEl.hidden = false;
       }
 
@@ -483,60 +494,93 @@
         statusEl.style.color = isError ? '#dc2626' : '';
       }
 
+      function startAutoplay() {
+        stopAutoplay();
+        autoplayTimer = setInterval(() => showPage((currentPageIndex + 1) % pages.length), Number(playSpeedEl.value));
+        autoplayBtn.textContent = '停止播放';
+      }
+
+      function stopAutoplay() {
+        clearInterval(autoplayTimer);
+        autoplayTimer = null;
+        autoplayBtn.textContent = '自动播放';
+      }
+
+      function toggleAutoplay() {
+        if (autoplayTimer) {
+          stopAutoplay();
+        } else if (pages.length > 1) {
+          startAutoplay();
+        }
+      }
+
+      function resetOutput(placeholderHtml) {
+        stopAutoplay();
+        closeZoom();
+        outputEl.innerHTML = placeholderHtml;
+        lastCanvas = null;
+        pages = [];
+        currentPageIndex = 0;
+        pageMetaEl.textContent = '';
+        for (const button of [downloadBtn, zoomBtn, prevBtn, nextBtn, autoplayBtn]) {
+          button.disabled = true;
+        }
+      }
+
+      function renderPayloads(payloads, errorLevel) {
+        const pixelSize = readInt(pixelSizeEl, 10, 1, 40);
+        const margin = readInt(marginEl, 4, 0, 20);
+        stopAutoplay();
+        pages = payloads.map((payload) => {
+          const { qr, moduleCount, version } = toPage(payload, errorLevel);
+          return { moduleCount, version, canvas: renderToCanvas(qr, pixelSize, margin) };
+        });
+        currentErrorLevel = errorLevel;
+        autoplayBtn.disabled = pages.length < 2;
+        showPage(0);
+      }
+
       function generate() {
         const text = inputEl.value;
         if (!text) {
-          outputEl.innerHTML = '<p>请输入需要编码的文本。</p>';
-          downloadBtn.disabled = true;
-          zoomBtn.disabled = true;
-          closeZoom();
-          prevBtn.disabled = true;
-          nextBtn.disabled = true;
-          lastCanvas = null;
-          pages = [];
-          pageMetaEl.textContent = '';
-          updateStatus('请先输入需要编码的文本。');
+          resetOutput('<p>请输入需要编码的文本，或点「选择文件」。</p>');
+          updateStatus('请先输入需要编码的文本，或点「选择文件」。');
           return;
         }
 
         const errorLevel = levelEl.value;
-        const pixelSize = readInt(pixelSizeEl, 10, 1, 40);
-        const margin = readInt(marginEl, 4, 0, 20);
-
         try {
-          const generatedPages = createQrPages(text, errorLevel).map((page) => {
-            const { qr, moduleCount, version } = page;
-            const canvas = renderToCanvas(qr, pixelSize, margin);
-            return {
-              moduleCount,
-              version,
-              canvas
-            };
-          });
-
-          pages = generatedPages;
-          currentPageIndex = 0;
-          currentErrorLevel = errorLevel;
-
+          renderPayloads(QrChunks.buildPayloads(text, MAX_BYTES[errorLevel]), errorLevel);
           if (pages.length === 1) {
             const page = pages[0];
             updateStatus(`生成成功：版本 ${page.version}，模块 ${page.moduleCount}×${page.moduleCount}，纠错级别 ${errorLevel}，图像 ${page.canvas.width}px × ${page.canvas.height}px。`);
           } else {
             updateStatus(`文本较长，已拆分为 ${pages.length} 张二维码，每张带有分片序号，可在「扫描拼接」模式中按任意顺序扫描并自动拼接。如需减少张数，可尝试降低纠错级别。`);
           }
-
-          showPage(0);
         } catch (error) {
-          outputEl.innerHTML = '';
-          lastCanvas = null;
-          downloadBtn.disabled = true;
-          zoomBtn.disabled = true;
-          closeZoom();
-          prevBtn.disabled = true;
-          nextBtn.disabled = true;
-          pages = [];
-          currentPageIndex = 0;
-          pageMetaEl.textContent = '';
+          resetOutput('');
+          updateStatus(error.message, true);
+        }
+      }
+
+      async function generateFromFiles(files) {
+        if (!files.length) return;
+        const errorLevel = levelEl.value;
+        try {
+          const envelope = await QrFile.encodeFiles(await Promise.all(files.map(async (file) => ({
+            name: file.name,
+            mime: file.type,
+            bytes: new Uint8Array(await file.arrayBuffer())
+          }))));
+          renderPayloads(QrFile.buildFilePayloads(envelope, errorLevel), errorLevel);
+          const names = files.map((file) => file.name).join('、');
+          const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+          const playHint = pages.length > 1
+            ? '点「自动播放」（可再点「放大显示」全屏），接收端在「扫描拼接」中点「截屏识别」，集齐后自动保存为同名文件。'
+            : '接收端在「扫描拼接」中截屏识别或导入图片，识别后自动保存为同名文件。';
+          updateStatus(`已打包 ${files.length} 个文件（${names}，共 ${totalBytes} 字节，压缩编码后 ${envelope.length} 字节），共 ${pages.length} 张二维码。${playHint}`);
+        } catch (error) {
+          resetOutput('');
           updateStatus(error.message, true);
         }
       }
@@ -544,46 +588,43 @@
       function clearAll() {
         inputEl.value = '';
         inputMetaEl.textContent = '';
-        outputEl.innerHTML = '<p>二维码将在这里展示。</p>';
-        lastCanvas = null;
-        downloadBtn.disabled = true;
-        zoomBtn.disabled = true;
-        closeZoom();
-        prevBtn.disabled = true;
-        nextBtn.disabled = true;
-        pages = [];
-        currentPageIndex = 0;
-        pageMetaEl.textContent = '';
+        resetOutput('<p>二维码将在这里展示。</p>');
         updateStatus('');
         inputEl.focus();
       }
 
-      function downloadPng() {
-        if (!lastCanvas) return;
+      function downloadHref(href, fileName) {
         const link = document.createElement('a');
-        const suffix = pages.length > 1 ? `-part-${currentPageIndex + 1}of${pages.length}` : '';
-        link.download = `qr${suffix}-${Date.now()}.png`;
-        link.href = lastCanvas.toDataURL('image/png');
+        link.download = fileName;
+        link.href = href;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
       }
 
+      function downloadPng() {
+        if (!lastCanvas) return;
+        const suffix = pages.length > 1 ? `-part-${currentPageIndex + 1}of${pages.length}` : '';
+        downloadHref(lastCanvas.toDataURL('image/png'), `qr${suffix}-${Date.now()}.png`);
+      }
+
       generateBtn.addEventListener('click', generate);
+      pickFilesBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const files = Array.from(fileInput.files);
+        fileInput.value = '';
+        await generateFromFiles(files);
+      });
       clearBtn.addEventListener('click', clearAll);
-      prevBtn.addEventListener('click', () => {
-        if (currentPageIndex > 0) {
-          showPage(currentPageIndex - 1);
-        }
-      });
-      nextBtn.addEventListener('click', () => {
-        if (currentPageIndex < pages.length - 1) {
-          showPage(currentPageIndex + 1);
-        }
-      });
+      prevBtn.addEventListener('click', () => showPage(currentPageIndex - 1));
+      nextBtn.addEventListener('click', () => showPage(currentPageIndex + 1));
       downloadBtn.addEventListener('click', downloadPng);
       zoomBtn.addEventListener('click', openZoom);
       zoomEl.addEventListener('click', closeZoom);
+      autoplayBtn.addEventListener('click', toggleAutoplay);
+      playSpeedEl.addEventListener('change', () => {
+        if (autoplayTimer) startAutoplay();
+      });
       inputEl.addEventListener('input', updateInputMeta);
       levelEl.addEventListener('change', updateInputMeta);
       document.addEventListener('keydown', (event) => {
@@ -594,6 +635,9 @@
           showPage(currentPageIndex - 1);
         } else if (event.key === 'ArrowRight') {
           showPage(currentPageIndex + 1);
+        } else if (event.key === ' ') {
+          event.preventDefault();
+          toggleAutoplay();
         }
       });
       inputEl.addEventListener('keydown', (event) => {
@@ -608,30 +652,57 @@
       const tabScan = document.getElementById('tab-scan');
       const generatePanel = document.getElementById('generate-panel');
       const scanPanel = document.getElementById('scan-panel');
+      const screenToggleBtn = document.getElementById('screen-toggle');
       const cameraToggleBtn = document.getElementById('camera-toggle');
       const importImagesBtn = document.getElementById('import-images');
       const scanResetBtn = document.getElementById('scan-reset');
       const imageInput = document.getElementById('image-input');
-      const cameraView = document.getElementById('camera-view');
+      const captureView = document.getElementById('capture-view');
       const scanStatusEl = document.getElementById('scan-status');
       const scanProgressEl = document.getElementById('scan-progress');
       const chunkSlotsEl = document.getElementById('chunk-slots');
       const scanResultLabel = document.getElementById('scan-result-label');
       const scanResultEl = document.getElementById('scan-result');
       const copyResultBtn = document.getElementById('copy-result');
+      const saveFilesBtn = document.getElementById('save-files');
       const scanLogEl = document.getElementById('scan-log');
 
       const STATUS_COLORS = { info: '', success: '#16a34a', warn: '#d97706', error: '#dc2626' };
       const MAX_DECODE_SIDE = 2048;
-      const CAMERA_SCAN_INTERVAL_MS = 150;
+      // 用定时器而不是 requestAnimationFrame：接收页被共享窗口遮住时 rAF 会暂停，定时器只会被降频。
+      const CAPTURE_SCAN_INTERVAL_MS = 100;
       const MAX_LOG_ENTRIES = 30;
+
+      // 连续识别的视频来源：截屏（getDisplayMedia）或摄像头（getUserMedia）。
+      const CAPTURE_SOURCES = {
+        screen: {
+          label: '截屏',
+          button: screenToggleBtn,
+          idleText: '截屏识别',
+          activeText: '停止截屏',
+          isSupported: () => Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia),
+          open: () => navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false }),
+          startedMessage: '正在连续截屏识别：让发送端的二维码自动播放，并保持在所共享的屏幕或窗口中可见（接收页最好不要完全被遮住）。'
+        },
+        camera: {
+          label: '摄像头',
+          button: cameraToggleBtn,
+          idleText: '开启摄像头',
+          activeText: '停止摄像头',
+          isSupported: () => Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+          open: () => navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }),
+          startedMessage: '摄像头已开启，请将二维码对准画面。'
+        }
+      };
 
       const collector = new QrChunks.ChunkCollector();
       const decodeCanvas = document.createElement('canvas');
       const decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true });
-      let cameraStream = null;
-      let lastCameraText = null;
-      let lastCameraScanAt = 0;
+      let captureStream = null;
+      let captureSource = null;
+      let captureTimer = null;
+      let lastCapturedText = null;
+      let receivedFiles = [];
 
       function switchMode(scanMode) {
         tabGenerate.setAttribute('aria-selected', String(!scanMode));
@@ -640,8 +711,9 @@
         scanPanel.hidden = !scanMode;
         if (scanMode) {
           closeZoom();
+          stopAutoplay();
         } else {
-          stopCamera();
+          stopCapture();
         }
       }
 
@@ -700,18 +772,77 @@
             return [`已收录第 ${chunk.index}/${chunk.total} 张。`, 'success'];
           case 'complete':
             showResult(`完整原文（${chunk.total} 张分片已拼接）`, result.text);
-            stopCamera();
             return [`已集齐 ${chunk.total} 张并自动拼接，共 ${Array.from(result.text).length} 字符。`, 'success'];
           case 'corrupted':
             return [`已集齐 ${chunk.total} 张，但拼接结果校验失败，可能混入了内容不同的分片。请点「重新开始」后重新扫描。`, 'error'];
         }
       }
 
-      function handleDecoded(text, source) {
-        const [message, tone] = describeScan(collector.add(text));
+      function previewOf(file) {
+        try {
+          return new TextDecoder('utf-8', { fatal: true }).decode(file.bytes);
+        } catch (error) {
+          return `（二进制文件，${file.size} 字节，不显示预览）`;
+        }
+      }
+
+      async function saveFile({ name, mime, bytes }) {
+        const blob = new Blob([bytes], { type: mime });
+        if (window.showSaveFilePicker) {
+          try {
+            const handle = await window.showSaveFilePicker({ suggestedName: name });
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            return true;
+          } catch (error) {
+            if (error.name === 'AbortError') return false;
+            // 没有用户手势等原因无法弹出保存框时，退回浏览器下载。
+          }
+        }
+        const url = URL.createObjectURL(blob);
+        downloadHref(url, name);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return true;
+      }
+
+      async function saveReceivedFiles() {
+        const saved = [];
+        for (const file of receivedFiles) {
+          if (await saveFile(file)) saved.push(file.name);
+        }
+        return saved;
+      }
+
+      async function receiveFiles(envelope) {
+        try {
+          receivedFiles = await QrFile.decodeEnvelope(envelope);
+        } catch (error) {
+          return [`${error.message} 请点「重新开始」后重新扫描。`, 'error'];
+        }
+        const names = receivedFiles.map((file) => file.name).join('、');
+        showResult(
+          `已还原 ${receivedFiles.length} 个文件：${names}`,
+          receivedFiles.map((file) => (receivedFiles.length > 1 ? `===== ${file.name} =====\n` : '') + previewOf(file)).join('\n')
+        );
+        saveFilesBtn.disabled = false;
+        const saved = await saveReceivedFiles();
+        const savedNote = saved.length === receivedFiles.length
+          ? '已按原文件名保存（浏览器下载时在下载目录）。'
+          : '部分文件未保存，可点「保存文件」重试。';
+        return [`已还原 ${receivedFiles.length} 个文件（${names}），逐个校验通过。${savedNote}`, 'success'];
+      }
+
+      async function handleDecoded(text, source) {
+        const result = collector.add(text);
+        const isFile = (result.type === 'plain' || result.type === 'complete') && QrFile.isEnvelope(result.text);
+        if (result.type === 'complete' || isFile) {
+          stopCapture();
+        }
+        renderProgress();
+        const [message, tone] = isFile ? await receiveFiles(result.text) : describeScan(result);
         setScanStatus(message, tone);
         addLog(`${source}：${message}`);
-        renderProgress();
       }
 
       // 返回解码出的文本；未识别到二维码时返回 null。
@@ -744,69 +875,80 @@
             setScanStatus(message, 'warn');
             addLog(message);
           } else {
-            handleDecoded(text, file.name);
+            await handleDecoded(text, file.name);
           }
         }
       }
 
-      function scanCameraFrame(now) {
-        if (!cameraStream) return;
-        if (now - lastCameraScanAt >= CAMERA_SCAN_INTERVAL_MS && cameraView.videoWidth) {
-          lastCameraScanAt = now;
-          const text = decodeQr(cameraView, cameraView.videoWidth, cameraView.videoHeight, 'dontInvert');
-          // 同一画面连续识别到同一内容只处理一次；画面中没有二维码后再次出现则重新处理。
-          if (text !== null && text !== lastCameraText) {
-            handleDecoded(text, '摄像头');
-          }
-          lastCameraText = text;
+      function scanCaptureFrame() {
+        if (!captureView.videoWidth) return;
+        const text = decodeQr(captureView, captureView.videoWidth, captureView.videoHeight, 'dontInvert');
+        // 同一画面连续识别到同一内容只处理一次；画面变化或二维码消失后再出现则重新处理。
+        if (text !== null && text !== lastCapturedText) {
+          handleDecoded(text, captureSource.label);
         }
-        requestAnimationFrame(scanCameraFrame);
+        lastCapturedText = text;
       }
 
-      function cameraErrorMessage(error) {
-        if (error.name === 'NotAllowedError') return '摄像头权限被拒绝，请在浏览器设置中允许，或改用「导入图片」。';
-        if (error.name === 'NotFoundError') return '未找到可用的摄像头，请改用「导入图片」。';
-        return `无法开启摄像头（${error.name || error.message}），请改用「导入图片」。`;
+      function captureErrorMessage(source, error) {
+        if (error.name === 'NotAllowedError') return `${source.label}权限被拒绝或已取消，可重试或改用「导入图片」。`;
+        if (error.name === 'NotFoundError') return `未找到可用的${source.label}来源，请改用「导入图片」。`;
+        return `无法开启${source.label}（${error.name || error.message}），请改用「导入图片」。`;
       }
 
-      async function startCamera() {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          setScanStatus('当前浏览器或打开方式不支持摄像头，请改用「导入图片」。', 'error');
+      async function startCapture(source) {
+        stopCapture();
+        if (!source.isSupported()) {
+          setScanStatus(`当前浏览器或打开方式不支持${source.label}（需要 https、localhost 或本地文件方式打开），请改用「导入图片」。`, 'error');
           return;
         }
-        cameraToggleBtn.disabled = true;
+        source.button.disabled = true;
         try {
-          cameraStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'environment' },
-            audio: false
-          });
-          cameraView.srcObject = cameraStream;
-          cameraView.hidden = false;
-          await cameraView.play();
-          cameraToggleBtn.textContent = '停止摄像头';
-          setScanStatus('摄像头已开启，请将二维码对准画面。');
-          lastCameraText = null;
-          requestAnimationFrame(scanCameraFrame);
+          captureStream = await source.open();
+          captureSource = source;
+          captureStream.getVideoTracks()[0].addEventListener('ended', stopCapture);
+          captureView.srcObject = captureStream;
+          captureView.hidden = false;
+          await captureView.play();
+          source.button.textContent = source.activeText;
+          setScanStatus(source.startedMessage);
+          lastCapturedText = null;
+          captureTimer = setInterval(scanCaptureFrame, CAPTURE_SCAN_INTERVAL_MS);
         } catch (error) {
-          stopCamera();
-          setScanStatus(cameraErrorMessage(error), 'error');
+          stopCapture();
+          setScanStatus(captureErrorMessage(source, error), 'error');
         } finally {
-          cameraToggleBtn.disabled = false;
+          source.button.disabled = false;
         }
       }
 
-      function stopCamera() {
-        if (cameraStream) {
-          cameraStream.getTracks().forEach((track) => track.stop());
-          cameraStream = null;
+      function stopCapture() {
+        clearInterval(captureTimer);
+        captureTimer = null;
+        if (captureStream) {
+          captureStream.getTracks().forEach((track) => track.stop());
+          captureStream = null;
         }
-        cameraView.srcObject = null;
-        cameraView.hidden = true;
-        cameraToggleBtn.textContent = '开启摄像头';
+        captureSource = null;
+        captureView.srcObject = null;
+        captureView.hidden = true;
+        for (const source of Object.values(CAPTURE_SOURCES)) {
+          source.button.textContent = source.idleText;
+        }
+      }
+
+      function toggleCapture(source) {
+        if (captureSource === source) {
+          stopCapture();
+        } else {
+          startCapture(source);
+        }
       }
 
       function resetScan() {
         collector.reset();
+        receivedFiles = [];
+        saveFilesBtn.disabled = true;
         showResult('识别结果', '');
         scanLogEl.innerHTML = '';
         renderProgress();
@@ -828,7 +970,8 @@
 
       tabGenerate.addEventListener('click', () => switchMode(false));
       tabScan.addEventListener('click', () => switchMode(true));
-      cameraToggleBtn.addEventListener('click', () => (cameraStream ? stopCamera() : startCamera()));
+      screenToggleBtn.addEventListener('click', () => toggleCapture(CAPTURE_SOURCES.screen));
+      cameraToggleBtn.addEventListener('click', () => toggleCapture(CAPTURE_SOURCES.camera));
       importImagesBtn.addEventListener('click', () => imageInput.click());
       imageInput.addEventListener('change', async () => {
         const files = Array.from(imageInput.files);
@@ -837,6 +980,10 @@
       });
       scanResetBtn.addEventListener('click', resetScan);
       copyResultBtn.addEventListener('click', copyResult);
+      saveFilesBtn.addEventListener('click', async () => {
+        const saved = await saveReceivedFiles();
+        setScanStatus(saved.length ? `已保存：${saved.join('、')}。` : '未保存任何文件。', saved.length ? 'success' : 'warn');
+      });
       renderProgress();
     </script>
   </body>
