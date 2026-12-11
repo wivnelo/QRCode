@@ -24,7 +24,9 @@ cd QRCode
 
 ### 1. 部署到内网机
 
-把下面这些文件按原目录结构放到内网机同一个目录里，**缺一个都不行**（只换 `index.html` 会在选择文件时报 `QrFile is not defined`）：
+**推荐用单文件版：** 只拷一个 [`dist/qrcode-single.html`](dist/qrcode-single.html)（约 320 KB，已内嵌全部脚本），双击打开即可，不会缺文件。本机接收端也可以直接用它。
+
+也可以拷整套源码，但下面这些文件必须按原目录结构放在同一个目录里，**缺一个都不行**（只换 `index.html` 会在选择文件时报 `QrFile is not defined`）：
 
 ```
 index.html
@@ -34,7 +36,7 @@ qr-file.js
 vendor/jsqr/jsQR.js
 ```
 
-双击 `index.html` 打开，或用已有的静态 HTTP 服务发布都可以。`tests/`、`README.md`、`SOLUTION.md` 不需要放。浏览器需要 Chrome / Edge 76 及以上（约 2019 年以后）；较旧的浏览器不支持压缩时会自动改为不压缩，只是二维码会多一些。
+两种方式都可以双击打开，或用已有的静态 HTTP 服务发布。浏览器需要 Chrome / Edge 76 及以上（约 2019 年以后）；较旧的浏览器不支持压缩时会自动改为不压缩，只是二维码会多一些。
 
 ### 2. 发送端（内网机）
 
@@ -49,7 +51,7 @@ vendor/jsqr/jsQR.js
 第一次使用先授权：「系统设置 → 隐私与安全性 → 屏幕与系统录音」中打开所用浏览器（Chrome、Edge 或 Brave），然后用 `Command + Q` 完全退出浏览器再重新打开。
 
 1. 远程桌面**不要用 macOS 全屏**（全屏会单独占一个桌面空间，截不到）。点绿色按钮退出全屏，再按住 `Option` 点绿色按钮（或双击标题栏）铺满屏幕。有两块屏幕时，远程桌面可以全屏放在另一块上。
-2. 双击本机仓库里的 `index.html`，切到「扫描拼接」，点「截屏识别」，选「**整个屏幕**」（双屏时选远程桌面所在那块），点「共享」。
+2. 双击本机的 `index.html`（或单文件版），切到「扫描拼接」，点「截屏识别」，选「**整个屏幕**」（双屏时选远程桌面所在那块），点「共享」。
 3. 把浏览器缩成小窗口放在角落，不要挡住二维码，也不要被完全盖住（被盖住时浏览器会降低识别频率）。页面里的预览小画面应能看到内网的二维码。
 4. 编号格子逐个变色；全部收齐后自动停止截屏、解压并逐个校验，按原文件名保存：支持的浏览器弹出保存框，否则存到「下载」文件夹（多个文件时浏览器可能先询问是否允许下载多个文件）。需要可再点「保存文件」。
 5. 传下一批前点「重新开始」。
@@ -60,7 +62,7 @@ vendor/jsqr/jsQR.js
 
 | 现象 | 处理 |
 | --- | --- |
-| 选择文件后提示 `QrFile is not defined` | 内网机缺 `qr-file.js`，按上面的清单补齐文件后刷新。 |
+| 选择文件后提示 `QrFile is not defined` | 内网机缺 `qr-file.js`：改用单文件版，或按上面的清单补齐文件后刷新。 |
 | 共享弹窗里没有任何窗口或屏幕，或预览是黑的 | 屏幕录制权限没生效：确认已勾选浏览器，`Command + Q` 退出后重开。 |
 | 预览里看到的是浏览器自己，不是远程桌面 | 远程桌面处于 macOS 全屏或共享错了屏幕，按第 3 节第 1 步改成铺满的窗口，再选「整个屏幕」。 |
 | 格子转了好几轮仍有几张不变色 | 把远程桌面窗口放大、内网页面调大「每模块像素」，或把速度调成「慢」。 |
@@ -105,6 +107,7 @@ vendor/jsqr/jsQR.js
 - [本地二维码库](https://github.com/wivnelo/QRCode/blob/main/qrcode-generator.js)：`qrcode-generator` 1.4.4。
 - 本地解码库 `vendor/jsqr/jsQR.js`：[jsQR](https://github.com/cozmo/jsQR) 1.4.0，Apache-2.0。
 - 文件打包与校验 `qr-file.js`、分片协议 `qr-chunks.js`，设计细节见 [SOLUTION.md](SOLUTION.md)。
+- 单文件版：改了源码后运行 `node scripts/build-single-file.js` 重新生成 `dist/qrcode-single.html`；测试会检查它与源码是否一致。
 - 测试：`node --test tests/*.test.js`。
 - 仓库 [LICENSE](https://github.com/wivnelo/QRCode/blob/main/LICENSE) 为 MIT；第三方库遵循其自身许可证。
 
