@@ -4,8 +4,6 @@
 
 ## 获取与使用
 
-应用源码位于默认的 `main` 分支；`master` 分支保留了原来的开发记录。
-
 ```bash
 git clone https://github.com/wivnelo/QRCode.git
 cd QRCode
