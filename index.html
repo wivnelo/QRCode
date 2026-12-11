@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>离线二维码生成器</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 32px 16px 48px;
+        background: #f5f5f5;
+        color: #222;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 24px;
+      }
+      h1 {
+        margin: 0;
+        font-size: clamp(1.6rem, 2.5vw, 2.2rem);
+        text-align: center;
+      }
+      .card {
+        width: min(960px, 100%);
+        background: #fff;
+        border-radius: 16px;
+        box-shadow: 0 12px 40px rgba(15, 23, 42, 0.08);
+        padding: clamp(16px, 3vw, 32px);
+        display: grid;
+        gap: 24px;
+      }
+      .card section {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 180px;
+        font-family: "SFMono-Regular", Menlo, Monaco, Consolas, "Courier New", monospace;
+        font-size: 0.95rem;
+        padding: 12px;
+        border-radius: 8px;
+        border: 1px solid #d0d7de;
+        outline: none;
+        line-height: 1.5;
+        white-space: pre-wrap;
+      }
+      textarea:focus {
+        border-color: #2563eb;
+        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+      }
+      label {
+        font-weight: 600;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 0.95rem;
+      }
+      select,
+      input[type="number"] {
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid #d0d7de;
+        font-size: 0.95rem;
+      }
+      .controls {
+        display: grid;
+        gap: 16px;
+      }
+      .controls-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
+      .controls-row label {
+        flex: 1 1 140px;
+      }
+      button {
+        cursor: pointer;
+        border: none;
+        border-radius: 8px;
+        padding: 10px 18px;
+        font-size: 0.95rem;
+        font-weight: 600;
+        transition: transform 120ms ease, box-shadow 120ms ease;
+      }
+      button.primary {
+        background: linear-gradient(135deg, #2563eb, #1d4ed8);
+        color: #fff;
+        box-shadow: 0 10px 25px rgba(37, 99, 235, 0.2);
+      }
+      button.secondary {
+        background: #e2e8f0;
+        color: #111827;
+      }
+      button:disabled {
+        cursor: not-allowed;
+        opacity: 0.55;
+        box-shadow: none;
+      }
+      button:not(:disabled):hover {
+        transform: translateY(-1px);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .qr-wrapper {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        background: #fff;
+        border-radius: 16px;
+        border: 1px solid #e5e7eb;
+        padding: clamp(24px, 4vw, 40px);
+        min-height: 320px;
+      }
+      #qr-output canvas {
+        max-width: min(360px, 80vw);
+        height: auto;
+      }
+      .status {
+        font-size: 0.9rem;
+        color: #475569;
+        min-height: 1.2em;
+      }
+      .zoom-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        background: #fff;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        cursor: zoom-out;
+      }
+      .zoom-overlay[hidden] {
+        display: none;
+      }
+      .zoom-overlay img {
+        width: min(92vw, calc(100vh - 72px));
+        height: auto;
+        image-rendering: pixelated;
+      }
+      .zoom-overlay p {
+        margin: 0;
+        color: #475569;
+        font-size: 0.9rem;
+      }
+      .card[hidden],
+      video[hidden] {
+        display: none;
+      }
+      .mode-tabs {
+        display: flex;
+        gap: 8px;
+        padding: 4px;
+        border-radius: 12px;
+        background: #e2e8f0;
+      }
+      .mode-tabs button {
+        background: transparent;
+        color: #111827;
+      }
+      .mode-tabs button[aria-selected="true"] {
+        background: #fff;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+      }
+      #capture-view {
+        width: min(480px, 100%);
+        align-self: center;
+        border-radius: 12px;
+        background: #000;
+      }
+      .chunk-slots {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .chunk-slots span {
+        min-width: 2.2em;
+        padding: 4px 6px;
+        border-radius: 6px;
+        text-align: center;
+        font-size: 0.85rem;
+        background: #e2e8f0;
+        color: #64748b;
+      }
+      .chunk-slots span.received {
+        background: #2563eb;
+        color: #fff;
+      }
+      .scan-log {
+        margin: 0;
+        padding-left: 1.2em;
+        font-size: 0.85rem;
+        color: #64748b;
+        max-height: 10em;
+        overflow-y: auto;
+      }
+      footer {
+        font-size: 0.85rem;
+        color: #6b7280;
+        text-align: center;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #0f172a;
+          color: #e2e8f0;
+        }
+        .card,
+        .qr-wrapper {
+          background: #1f2937;
+          border-color: #334155;
+        }
+        textarea,
+        select,
+        input[type="number"] {
+          background: #111827;
+          color: #e2e8f0;
+          border-color: #334155;
+        }
+        button.secondary {
+          background: #1e293b;
+          color: #e2e8f0;
+        }
+        .mode-tabs,
+        .chunk-slots span {
+          background: #1e293b;
+          color: #94a3b8;
+        }
+        .mode-tabs button {
+          color: #e2e8f0;
+        }
+        .mode-tabs button[aria-selected="true"] {
+          background: #334155;
+        }
+        .status {
+          color: #cbd5f5;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>离线二维码生成器</h1>
+    <div class="mode-tabs" role="tablist">
+      <button id="tab-generate" role="tab" aria-selected="true" aria-controls="generate-panel">生成二维码</button>
+      <button id="tab-scan" role="tab" aria-selected="false" aria-controls="scan-panel">扫描拼接</button>
+    </div>
+    <div class="card" id="generate-panel" role="tabpanel">
+      <section>
+        <label for="qr-input">
+          输入文本
+          <textarea id="qr-input" placeholder="在此粘贴或输入需要编码的文本，支持换行和 UTF-8 字符。"></textarea>
+        </label>
+        <p class="status" id="input-meta" aria-live="polite"></p>
+        <div class="controls">
+          <div class="controls-row">
+            <label>
+              纠错级别
+              <select id="error-level">
+                <option value="L">L — 7% 容错</option>
+                <option value="M" selected>M — 15% 容错</option>
+                <option value="Q">Q — 25% 容错</option>
+                <option value="H">H — 30% 容错</option>
+              </select>
+            </label>
+            <label>
+              每模块像素（整数）
+              <input id="pixel-size" type="number" min="1" max="40" step="1" value="10" />
+            </label>
+            <label>
+              边距（模块数）
+              <input id="margin" type="number" min="0" max="20" step="1" value="4" />
+            </label>
+          </div>
+          <div class="actions">
+            <button id="generate" class="primary">生成二维码</button>
+            <button id="pick-files" class="secondary">选择文件</button>
+            <input id="file-input" type="file" multiple hidden />
+            <button id="clear" class="secondary">清空</button>
+            <button id="prev" class="secondary" disabled>上一张</button>
+            <button id="next" class="secondary" disabled>下一张</button>
+            <button id="download" class="secondary" disabled>下载 PNG</button>
+            <button id="zoom" class="secondary" disabled>放大显示</button>
+            <button id="autoplay" class="secondary" disabled>自动播放</button>
+            <select id="play-speed" aria-label="播放速度">
+              <option value="1000">慢 · 1 张/秒</option>
+              <option value="500" selected>中 · 2 张/秒</option>
+              <option value="250">快 · 4 张/秒</option>
+              <option value="125">极快 · 8 张/秒</option>
+            </select>
+          </div>
+          <p class="status" id="status" aria-live="polite"></p>
+          <p class="status" id="page-meta" aria-live="polite"></p>
+        </div>
+      </section>
+      <section class="qr-wrapper">
+        <div id="qr-output" aria-live="polite" aria-busy="false">
+          <p>二维码将在这里展示。</p>
+        </div>
+      </section>
+    </div>
+    <div class="card" id="scan-panel" role="tabpanel" hidden>
+      <section>
+        <div class="actions">
+          <button id="screen-toggle" class="primary">截屏识别</button>
+          <button id="camera-toggle" class="secondary">开启摄像头</button>
+          <button id="import-images" class="secondary">导入图片</button>
+          <button id="scan-reset" class="secondary">重新开始</button>
+          <input id="image-input" type="file" accept="image/*" multiple hidden />
+        </div>
+        <video id="capture-view" playsinline muted hidden></video>
+        <p class="status" id="scan-status" aria-live="polite">发送端点「自动播放」后，这里点「截屏识别」选中显示二维码的屏幕或窗口，即可连续识别；也可用摄像头或导入二维码图片。分片可按任意顺序识别。</p>
+        <p class="status" id="scan-progress"></p>
+        <div class="chunk-slots" id="chunk-slots"></div>
+      </section>
+      <section>
+        <label for="scan-result">
+          <span id="scan-result-label">识别结果</span>
+          <textarea id="scan-result" readonly placeholder="集齐全部分片后，完整原文会显示在这里；普通二维码的内容也会显示在这里。"></textarea>
+        </label>
+        <div class="actions">
+          <button id="copy-result" class="secondary" disabled>一键复制</button>
+          <button id="save-files" class="secondary" disabled>保存文件</button>
+        </div>
+        <ul class="scan-log" id="scan-log"></ul>
+      </section>
+    </div>
+    <div id="zoom-overlay" class="zoom-overlay" hidden>
+      <img id="zoom-img" alt="放大的二维码" />
+      <p id="zoom-meta"></p>
+    </div>
+    <footer>
+      采用开源 <code>qrcode-generator</code>（MIT）生成、<code>jsQR</code>（Apache-2.0）识别，本地运行，无需网络。
+    </footer>
+
+    <script src="./qrcode-generator.js"></script>
+    <script src="./vendor/jsqr/jsQR.js"></script>
+    <script src="./qr-chunks.js"></script>
+    <script src="./qr-file.js"></script>
+    <script>
+      const inputEl = document.getElementById('qr-input');
+      const levelEl = document.getElementById('error-level');
+      const pixelSizeEl = document.getElementById('pixel-size');
+      const marginEl = document.getElementById('margin');
+      const generateBtn = document.getElementById('generate');
+      const clearBtn = document.getElementById('clear');
+      const prevBtn = document.getElementById('prev');
+      const nextBtn = document.getElementById('next');
+      const downloadBtn = document.getElementById('download');
+      const statusEl = document.getElementById('status');
+      const pageMetaEl = document.getElementById('page-meta');
+      const outputEl = document.getElementById('qr-output');
+      const inputMetaEl = document.getElementById('input-meta');
+      const zoomBtn = document.getElementById('zoom');
+      const zoomEl = document.getElementById('zoom-overlay');
+      const zoomImg = document.getElementById('zoom-img');
+      const zoomMetaEl = document.getElementById('zoom-meta');
+      const pickFilesBtn = document.getElementById('pick-files');
+      const fileInput = document.getElementById('file-input');
+      const autoplayBtn = document.getElementById('autoplay');
+      const playSpeedEl = document.getElementById('play-speed');
+
+      let lastCanvas = null;
+      const textEncoder = new TextEncoder();
+      let pages = [];
+      let currentPageIndex = 0;
+      let currentErrorLevel = 'M';
+      let autoplayTimer = null;
+
+      if (typeof qrcode !== 'undefined') {
+        qrcode.stringToBytes = function(str) {
+          return Array.from(textEncoder.encode(str));
+        };
+      }
+
+      function autoCreateQRCode(text, errorLevel) {
+        for (let typeNumber = 1; typeNumber <= 40; typeNumber++) {
+          const qr = qrcode(typeNumber, errorLevel);
+          try {
+            qr.addData(text);
+            qr.make();
+            return qr;
+          } catch (err) {
+            continue;
+          }
+        }
+        throw new Error('文本超出二维码可编码容量，请缩短内容或降低纠错级别。');
+      }
+
+      function renderToCanvas(qr, pixelSize, margin) {
+        const moduleCount = qr.getModuleCount();
+        const totalModules = moduleCount + margin * 2;
+        const scale = Math.max(1, Math.floor(pixelSize));
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = totalModules * scale;
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingEnabled = false;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#000000';
+        for (let row = 0; row < moduleCount; row++) {
+          for (let col = 0; col < moduleCount; col++) {
+            if (qr.isDark(row, col)) {
+              const x = (margin + col) * scale;
+              const y = (margin + row) * scale;
+              ctx.fillRect(x, y, scale, scale);
+            }
+          }
+        }
+        return canvas;
+      }
+
+      // 版本 40 字节模式的最大容量（ISO/IEC 18004）。
+      const MAX_BYTES = { L: 2953, M: 2331, Q: 1663, H: 1273 };
+
+      function toPage(text, errorLevel) {
+        const qr = autoCreateQRCode(text, errorLevel);
+        const moduleCount = qr.getModuleCount();
+        return { qr, moduleCount, version: (moduleCount - 17) / 4 };
+      }
+
+      function showPage(index) {
+        if (index < 0 || index >= pages.length) {
+          return;
+        }
+
+        currentPageIndex = index;
+        const page = pages[index];
+        outputEl.innerHTML = '';
+        outputEl.appendChild(page.canvas);
+        lastCanvas = page.canvas;
+
+        const total = pages.length;
+        const size = page.canvas.width;
+        const detail = total === 1
+          ? `单张二维码：版本 ${page.version}，模块 ${page.moduleCount}×${page.moduleCount}，纠错级别 ${currentErrorLevel}，图像 ${size}px × ${size}px。`
+          : `当前第 ${index + 1}/${total} 张：版本 ${page.version}，模块 ${page.moduleCount}×${page.moduleCount}，纠错级别 ${currentErrorLevel}，图像 ${size}px × ${size}px。`;
+        pageMetaEl.textContent = detail;
+
+        prevBtn.disabled = index === 0;
+        nextBtn.disabled = index === total - 1;
+        downloadBtn.disabled = false;
+        zoomBtn.disabled = false;
+        if (!zoomEl.hidden) {
+          openZoom();
+        }
+      }
+
+      function readInt(el, fallback, min, max) {
+        const value = Math.floor(Number(el.value));
+        if (el.value.trim() === '' || !Number.isFinite(value)) {
+          return fallback;
+        }
+        return Math.min(max, Math.max(min, value));
+      }
+
+      function updateInputMeta() {
+        const text = inputEl.value;
+        if (!text) {
+          inputMetaEl.textContent = '';
+          return;
+        }
+        const bytes = QrChunks.byteLength(text);
+        const count = QrChunks.estimatePageCount(bytes, MAX_BYTES[levelEl.value]);
+        inputMetaEl.textContent = `${Array.from(text).length} 字符 · ${bytes} 字节（UTF-8）· 预计 ${count} 张二维码`;
+      }
+
+      function openZoom() {
+        if (!lastCanvas) return;
+        const page = pages[currentPageIndex];
+        page.dataUrl = page.dataUrl || page.canvas.toDataURL('image/png');
+        zoomImg.src = page.dataUrl;
+        zoomMetaEl.textContent = pages.length > 1 ? `第 ${currentPageIndex + 1}/${pages.length} 张 · ← → 翻页 · 空格 播放/暂停 · Esc 关闭` : '点击或按 Esc 关闭';
+        zoomEl.hidden = false;
+      }
+
+      function closeZoom() {
+        zoomEl.hidden = true;
+      }
+
+      function updateStatus(message, isError = false) {
+        statusEl.textContent = message;
+        statusEl.style.color = isError ? '#dc2626' : '';
+      }
+
+      function startAutoplay() {
+        stopAutoplay();
+        autoplayTimer = setInterval(() => showPage((currentPageIndex + 1) % pages.length), Number(playSpeedEl.value));
+        autoplayBtn.textContent = '停止播放';
+      }
+
+      function stopAutoplay() {
+        clearInterval(autoplayTimer);
+        autoplayTimer = null;
+        autoplayBtn.textContent = '自动播放';
+      }
+
+      function toggleAutoplay() {
+        if (autoplayTimer) {
+          stopAutoplay();
+        } else if (pages.length > 1) {
+          startAutoplay();
+        }
+      }
+
+      function resetOutput(placeholderHtml) {
+        stopAutoplay();
+        closeZoom();
+        outputEl.innerHTML = placeholderHtml;
+        lastCanvas = null;
+        pages = [];
+        currentPageIndex = 0;
+        pageMetaEl.textContent = '';
+        for (const button of [downloadBtn, zoomBtn, prevBtn, nextBtn, autoplayBtn]) {
+          button.disabled = true;
+        }
+      }
+
+      function renderPayloads(payloads, errorLevel) {
+        const pixelSize = readInt(pixelSizeEl, 10, 1, 40);
+        const margin = readInt(marginEl, 4, 0, 20);
+        stopAutoplay();
+        pages = payloads.map((payload) => {
+          const { qr, moduleCount, version } = toPage(payload, errorLevel);
+          return { moduleCount, version, canvas: renderToCanvas(qr, pixelSize, margin) };
+        });
+        currentErrorLevel = errorLevel;
+        autoplayBtn.disabled = pages.length < 2;
+        showPage(0);
+      }
+
+      function generate() {
+        const text = inputEl.value;
+        if (!text) {
+          resetOutput('<p>请输入需要编码的文本，或点「选择文件」。</p>');
+          updateStatus('请先输入需要编码的文本，或点「选择文件」。');
+          return;
+        }
+
+        const errorLevel = levelEl.value;
+        try {
+          renderPayloads(QrChunks.buildPayloads(text, MAX_BYTES[errorLevel]), errorLevel);
+          if (pages.length === 1) {
+            const page = pages[0];
+            updateStatus(`生成成功：版本 ${page.version}，模块 ${page.moduleCount}×${page.moduleCount}，纠错级别 ${errorLevel}，图像 ${page.canvas.width}px × ${page.canvas.height}px。`);
+          } else {
+            updateStatus(`文本较长，已拆分为 ${pages.length} 张二维码，每张带有分片序号，可在「扫描拼接」模式中按任意顺序扫描并自动拼接。如需减少张数，可尝试降低纠错级别。`);
+          }
+        } catch (error) {
+          resetOutput('');
+          updateStatus(error.message, true);
+        }
+      }
+
+      async function generateFromFiles(files) {
+        if (!files.length) return;
+        const errorLevel = levelEl.value;
+        try {
+          const envelope = await QrFile.encodeFiles(await Promise.all(files.map(async (file) => ({
+            name: file.name,
+            mime: file.type,
+            bytes: new Uint8Array(await file.arrayBuffer())
+          }))));
+          renderPayloads(QrFile.buildFilePayloads(envelope, errorLevel), errorLevel);
+          const names = files.map((file) => file.name).join('、');
+          const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+          const playHint = pages.length > 1
+            ? '点「自动播放」（可再点「放大显示」全屏），接收端在「扫描拼接」中点「截屏识别」，集齐后自动保存为同名文件。'
+            : '接收端在「扫描拼接」中截屏识别或导入图片，识别后自动保存为同名文件。';
+          updateStatus(`已打包 ${files.length} 个文件（${names}，共 ${totalBytes} 字节，压缩编码后 ${envelope.length} 字节），共 ${pages.length} 张二维码。${playHint}`);
+        } catch (error) {
+          resetOutput('');
+          updateStatus(error.message, true);
+        }
+      }
+
+      function clearAll() {
+        inputEl.value = '';
+        inputMetaEl.textContent = '';
+        resetOutput('<p>二维码将在这里展示。</p>');
+        updateStatus('');
+        inputEl.focus();
+      }
+
+      function downloadHref(href, fileName) {
+        const link = document.createElement('a');
+        link.download = fileName;
+        link.href = href;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+
+      function downloadPng() {
+        if (!lastCanvas) return;
+        const suffix = pages.length > 1 ? `-part-${currentPageIndex + 1}of${pages.length}` : '';
+        downloadHref(lastCanvas.toDataURL('image/png'), `qr${suffix}-${Date.now()}.png`);
+      }
+
+      generateBtn.addEventListener('click', generate);
+      pickFilesBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const files = Array.from(fileInput.files);
+        fileInput.value = '';
+        await generateFromFiles(files);
+      });
+      clearBtn.addEventListener('click', clearAll);
+      prevBtn.addEventListener('click', () => showPage(currentPageIndex - 1));
+      nextBtn.addEventListener('click', () => showPage(currentPageIndex + 1));
+      downloadBtn.addEventListener('click', downloadPng);
+      zoomBtn.addEventListener('click', openZoom);
+      zoomEl.addEventListener('click', closeZoom);
+      autoplayBtn.addEventListener('click', toggleAutoplay);
+      playSpeedEl.addEventListener('change', () => {
+        if (autoplayTimer) startAutoplay();
+      });
+      inputEl.addEventListener('input', updateInputMeta);
+      levelEl.addEventListener('change', updateInputMeta);
+      document.addEventListener('keydown', (event) => {
+        if (zoomEl.hidden) return;
+        if (event.key === 'Escape') {
+          closeZoom();
+        } else if (event.key === 'ArrowLeft') {
+          showPage(currentPageIndex - 1);
+        } else if (event.key === 'ArrowRight') {
+          showPage(currentPageIndex + 1);
+        } else if (event.key === ' ') {
+          event.preventDefault();
+          toggleAutoplay();
+        }
+      });
+      inputEl.addEventListener('keydown', (event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+          event.preventDefault();
+          generate();
+        }
+      });
+
+      // ---------- 扫描拼接 ----------
+      const tabGenerate = document.getElementById('tab-generate');
+      const tabScan = document.getElementById('tab-scan');
+      const generatePanel = document.getElementById('generate-panel');
+      const scanPanel = document.getElementById('scan-panel');
+      const screenToggleBtn = document.getElementById('screen-toggle');
+      const cameraToggleBtn = document.getElementById('camera-toggle');
+      const importImagesBtn = document.getElementById('import-images');
+      const scanResetBtn = document.getElementById('scan-reset');
+      const imageInput = document.getElementById('image-input');
+      const captureView = document.getElementById('capture-view');
+      const scanStatusEl = document.getElementById('scan-status');
+      const scanProgressEl = document.getElementById('scan-progress');
+      const chunkSlotsEl = document.getElementById('chunk-slots');
+      const scanResultLabel = document.getElementById('scan-result-label');
+      const scanResultEl = document.getElementById('scan-result');
+      const copyResultBtn = document.getElementById('copy-result');
+      const saveFilesBtn = document.getElementById('save-files');
+      const scanLogEl = document.getElementById('scan-log');
+
+      const STATUS_COLORS = { info: '', success: '#16a34a', warn: '#d97706', error: '#dc2626' };
+      const MAX_DECODE_SIDE = 2048;
+      // 用定时器而不是 requestAnimationFrame：接收页被共享窗口遮住时 rAF 会暂停，定时器只会被降频。
+      const CAPTURE_SCAN_INTERVAL_MS = 100;
+      const MAX_LOG_ENTRIES = 30;
+
+      // 连续识别的视频来源：截屏（getDisplayMedia）或摄像头（getUserMedia）。
+      const CAPTURE_SOURCES = {
+        screen: {
+          label: '截屏',
+          button: screenToggleBtn,
+          idleText: '截屏识别',
+          activeText: '停止截屏',
+          isSupported: () => Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia),
+          open: () => navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false }),
+          startedMessage: '正在连续截屏识别：让发送端的二维码自动播放，并保持在所共享的屏幕或窗口中可见（接收页最好不要完全被遮住）。'
+        },
+        camera: {
+          label: '摄像头',
+          button: cameraToggleBtn,
+          idleText: '开启摄像头',
+          activeText: '停止摄像头',
+          isSupported: () => Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+          open: () => navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false }),
+          startedMessage: '摄像头已开启，请将二维码对准画面。'
+        }
+      };
+
+      const collector = new QrChunks.ChunkCollector();
+      const decodeCanvas = document.createElement('canvas');
+      const decodeCtx = decodeCanvas.getContext('2d', { willReadFrequently: true });
+      let captureStream = null;
+      let captureSource = null;
+      let captureTimer = null;
+      let lastCapturedText = null;
+      let receivedFiles = [];
+
+      function switchMode(scanMode) {
+        tabGenerate.setAttribute('aria-selected', String(!scanMode));
+        tabScan.setAttribute('aria-selected', String(scanMode));
+        generatePanel.hidden = scanMode;
+        scanPanel.hidden = !scanMode;
+        if (scanMode) {
+          closeZoom();
+          stopAutoplay();
+        } else {
+          stopCapture();
+        }
+      }
+
+      function setScanStatus(message, tone = 'info') {
+        scanStatusEl.textContent = message;
+        scanStatusEl.style.color = STATUS_COLORS[tone];
+      }
+
+      function addLog(message) {
+        const item = document.createElement('li');
+        item.textContent = message;
+        scanLogEl.prepend(item);
+        while (scanLogEl.children.length > MAX_LOG_ENTRIES) {
+          scanLogEl.lastElementChild.remove();
+        }
+      }
+
+      function showResult(label, text) {
+        scanResultLabel.textContent = label;
+        scanResultEl.value = text;
+        copyResultBtn.disabled = !text;
+      }
+
+      function renderProgress() {
+        chunkSlotsEl.innerHTML = '';
+        if (!collector.batchId) {
+          scanProgressEl.textContent = '尚未收到分片。';
+          return;
+        }
+        const missing = collector.missingIndexes();
+        const head = `批次 ${collector.batchId} · 已收 ${collector.receivedCount}/${collector.total}`;
+        scanProgressEl.textContent = missing.length
+          ? `${head} · 缺少第 ${missing.join('、')} 张`
+          : `${head} · 已集齐`;
+        for (let i = 1; i <= collector.total; i++) {
+          const slot = document.createElement('span');
+          slot.textContent = i;
+          slot.className = missing.includes(i) ? '' : 'received';
+          chunkSlotsEl.appendChild(slot);
+        }
+      }
+
+      function describeScan(result) {
+        const { chunk } = result;
+        switch (result.type) {
+          case 'plain':
+            showResult('普通二维码内容（无分片头）', result.text);
+            return result.maybeLegacyChunk
+              ? ['识别到无分片头的二维码，内容已显示。若它是旧版生成器拆出的分片，无法自动拼接：请用新版重新生成，或手动按顺序复制拼接。', 'warn']
+              : ['识别到普通二维码（无分片头），内容已显示。', 'success'];
+          case 'mismatch':
+            return [`已拒绝：该分片属于批次 ${chunk.batchId}（共 ${chunk.total} 张），与当前批次 ${collector.batchId}（共 ${collector.total} 张）不一致。如需改扫新批次，请先点「重新开始」。`, 'error'];
+          case 'duplicate':
+            return [`第 ${chunk.index}/${chunk.total} 张已收录，已忽略重复扫描。`, 'info'];
+          case 'added':
+            return [`已收录第 ${chunk.index}/${chunk.total} 张。`, 'success'];
+          case 'complete':
+            showResult(`完整原文（${chunk.total} 张分片已拼接）`, result.text);
+            return [`已集齐 ${chunk.total} 张并自动拼接，共 ${Array.from(result.text).length} 字符。`, 'success'];
+          case 'corrupted':
+            return [`已集齐 ${chunk.total} 张，但拼接结果校验失败，可能混入了内容不同的分片。请点「重新开始」后重新扫描。`, 'error'];
+        }
+      }
+
+      function previewOf(file) {
+        try {
+          return new TextDecoder('utf-8', { fatal: true }).decode(file.bytes);
+        } catch (error) {
+          return `（二进制文件，${file.size} 字节，不显示预览）`;
+        }
+      }
+
+      async function saveFile({ name, mime, bytes }) {
+        const blob = new Blob([bytes], { type: mime });
+        if (window.showSaveFilePicker) {
+          try {
+            const handle = await window.showSaveFilePicker({ suggestedName: name });
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            return true;
+          } catch (error) {
+            if (error.name === 'AbortError') return false;
+            // 没有用户手势等原因无法弹出保存框时，退回浏览器下载。
+          }
+        }
+        const url = URL.createObjectURL(blob);
+        downloadHref(url, name);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return true;
+      }
+
+      async function saveReceivedFiles() {
+        const saved = [];
+        for (const file of receivedFiles) {
+          if (await saveFile(file)) saved.push(file.name);
+        }
+        return saved;
+      }
+
+      async function receiveFiles(envelope) {
+        try {
+          receivedFiles = await QrFile.decodeEnvelope(envelope);
+        } catch (error) {
+          return [`${error.message} 请点「重新开始」后重新扫描。`, 'error'];
+        }
+        const names = receivedFiles.map((file) => file.name).join('、');
+        showResult(
+          `已还原 ${receivedFiles.length} 个文件：${names}`,
+          receivedFiles.map((file) => (receivedFiles.length > 1 ? `===== ${file.name} =====\n` : '') + previewOf(file)).join('\n')
+        );
+        saveFilesBtn.disabled = false;
+        const saved = await saveReceivedFiles();
+        const savedNote = saved.length === receivedFiles.length
+          ? '已按原文件名保存（浏览器下载时在下载目录）。'
+          : '部分文件未保存，可点「保存文件」重试。';
+        return [`已还原 ${receivedFiles.length} 个文件（${names}），逐个校验通过。${savedNote}`, 'success'];
+      }
+
+      async function handleDecoded(text, source) {
+        const result = collector.add(text);
+        const isFile = (result.type === 'plain' || result.type === 'complete') && QrFile.isEnvelope(result.text);
+        if (result.type === 'complete' || isFile) {
+          stopCapture();
+        }
+        renderProgress();
+        const [message, tone] = isFile ? await receiveFiles(result.text) : describeScan(result);
+        setScanStatus(message, tone);
+        addLog(`${source}：${message}`);
+      }
+
+      // 返回解码出的文本；未识别到二维码时返回 null。
+      function decodeQr(source, width, height, inversionAttempts) {
+        const scale = Math.min(1, MAX_DECODE_SIDE / Math.max(width, height));
+        const w = Math.round(width * scale);
+        const h = Math.round(height * scale);
+        decodeCanvas.width = w;
+        decodeCanvas.height = h;
+        decodeCtx.drawImage(source, 0, 0, w, h);
+        const code = jsQR(decodeCtx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts });
+        return code ? code.data : null;
+      }
+
+      async function importImages(files) {
+        for (const file of files) {
+          let text = null;
+          try {
+            const bitmap = await createImageBitmap(file);
+            text = decodeQr(bitmap, bitmap.width, bitmap.height, 'attemptBoth');
+            bitmap.close();
+          } catch (error) {
+            const message = `${file.name}：无法读取该图片。`;
+            setScanStatus(message, 'error');
+            addLog(message);
+            continue;
+          }
+          if (text === null) {
+            const message = `${file.name}：未识别到二维码。`;
+            setScanStatus(message, 'warn');
+            addLog(message);
+          } else {
+            await handleDecoded(text, file.name);
+          }
+        }
+      }
+
+      function scanCaptureFrame() {
+        if (!captureView.videoWidth) return;
+        const text = decodeQr(captureView, captureView.videoWidth, captureView.videoHeight, 'dontInvert');
+        // 同一画面连续识别到同一内容只处理一次；画面变化或二维码消失后再出现则重新处理。
+        if (text !== null && text !== lastCapturedText) {
+          handleDecoded(text, captureSource.label);
+        }
+        lastCapturedText = text;
+      }
+
+      function captureErrorMessage(source, error) {
+        if (error.name === 'NotAllowedError') return `${source.label}权限被拒绝或已取消，可重试或改用「导入图片」。`;
+        if (error.name === 'NotFoundError') return `未找到可用的${source.label}来源，请改用「导入图片」。`;
+        return `无法开启${source.label}（${error.name || error.message}），请改用「导入图片」。`;
+      }
+
+      async function startCapture(source) {
+        stopCapture();
+        if (!source.isSupported()) {
+          setScanStatus(`当前浏览器或打开方式不支持${source.label}（需要 https、localhost 或本地文件方式打开），请改用「导入图片」。`, 'error');
+          return;
+        }
+        source.button.disabled = true;
+        try {
+          captureStream = await source.open();
+          captureSource = source;
+          captureStream.getVideoTracks()[0].addEventListener('ended', stopCapture);
+          captureView.srcObject = captureStream;
+          captureView.hidden = false;
+          await captureView.play();
+          source.button.textContent = source.activeText;
+          setScanStatus(source.startedMessage);
+          lastCapturedText = null;
+          captureTimer = setInterval(scanCaptureFrame, CAPTURE_SCAN_INTERVAL_MS);
+        } catch (error) {
+          stopCapture();
+          setScanStatus(captureErrorMessage(source, error), 'error');
+        } finally {
+          source.button.disabled = false;
+        }
+      }
+
+      function stopCapture() {
+        clearInterval(captureTimer);
+        captureTimer = null;
+        if (captureStream) {
+          captureStream.getTracks().forEach((track) => track.stop());
+          captureStream = null;
+        }
+        captureSource = null;
+        captureView.srcObject = null;
+        captureView.hidden = true;
+        for (const source of Object.values(CAPTURE_SOURCES)) {
+          source.button.textContent = source.idleText;
+        }
+      }
+
+      function toggleCapture(source) {
+        if (captureSource === source) {
+          stopCapture();
+        } else {
+          startCapture(source);
+        }
+      }
+
+      function resetScan() {
+        collector.reset();
+        receivedFiles = [];
+        saveFilesBtn.disabled = true;
+        showResult('识别结果', '');
+        scanLogEl.innerHTML = '';
+        renderProgress();
+        setScanStatus('已清空收集进度，可以开始扫描新的一批二维码。');
+      }
+
+      async function copyResult() {
+        try {
+          await navigator.clipboard.writeText(scanResultEl.value);
+        } catch (error) {
+          scanResultEl.select();
+          if (!document.execCommand('copy')) {
+            setScanStatus('复制失败，请手动选中结果后复制。', 'error');
+            return;
+          }
+        }
+        setScanStatus('已复制到剪贴板。', 'success');
+      }
+
+      tabGenerate.addEventListener('click', () => switchMode(false));
+      tabScan.addEventListener('click', () => switchMode(true));
+      screenToggleBtn.addEventListener('click', () => toggleCapture(CAPTURE_SOURCES.screen));
+      cameraToggleBtn.addEventListener('click', () => toggleCapture(CAPTURE_SOURCES.camera));
+      importImagesBtn.addEventListener('click', () => imageInput.click());
+      imageInput.addEventListener('change', async () => {
+        const files = Array.from(imageInput.files);
+        imageInput.value = '';
+        await importImages(files);
+      });
+      scanResetBtn.addEventListener('click', resetScan);
+      copyResultBtn.addEventListener('click', copyResult);
+      saveFilesBtn.addEventListener('click', async () => {
+        const saved = await saveReceivedFiles();
+        setScanStatus(saved.length ? `已保存：${saved.join('、')}。` : '未保存任何文件。', saved.length ? 'success' : 'warn');
+      });
+      renderProgress();
+    </script>
+  </body>
+</html>
